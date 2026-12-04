@@ -3502,16 +3502,18 @@ def _download_image(url: str) -> bytes:
                              headers={"Accept-Encoding": "identity"}) as resp:
                 # The name was resolved again to connect, and may now point elsewhere
                 # (DNS rebinding), so verify the address actually connected to. Fail closed.
-                peer = _connected_peer(resp)
-                if peer is None:
-                    raise AdsApiError(f"Could not verify the server address for {url}; refusing to read it.")
-                _require_public_ip(peer, host)
                 if resp.is_redirect or resp.is_permanent_redirect:
+                    # Nothing is read from a redirect, and its target is validated on the
+                    # next pass. (A body-less redirect has also already released its socket.)
                     location = resp.headers.get("Location")
                     if not location:
                         raise AdsApiError(f"Image URL {url} redirected without a Location header.")
                     url = urllib.parse.urljoin(url, location)
                     continue
+                peer = _connected_peer(resp)
+                if peer is None:
+                    raise AdsApiError(f"Could not verify the server address for {url}; refusing to read it.")
+                _require_public_ip(peer, host)
                 if resp.status_code != 200:
                     raise AdsApiError(f"Could not download image {url}: HTTP {resp.status_code}")
                 if resp.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
@@ -3541,7 +3543,7 @@ def _read_local_image(source: str) -> bytes:
             "Local image files are disabled. Pass a public https:// URL, or set GOOGLE_ADS_IMAGE_DIR "
             "to a folder and put the image there.")
     # Everything up to resolve() is string work only. Touching a UNC path such as
-    # \\\\host\\share makes Windows authenticate to that host and leak NTLM credentials.
+    # \\host\share makes Windows authenticate to that host and leak NTLM credentials.
     if re.match(r"^[\\/]{2}", source):
         raise AdsApiError("Network (UNC) paths are not allowed for images.")
     base = Path(GOOGLE_ADS_IMAGE_DIR).expanduser().resolve()
