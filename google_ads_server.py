@@ -1699,6 +1699,27 @@ def _num(value: Any, digits: int = 1) -> str:
         return "-"
 
 
+_CURRENCY_CACHE: Dict[str, str] = {}
+
+
+def _currency(customer_id: str) -> str:
+    """Account currency code (e.g. 'UAH'); money amounts in the API are in this currency."""
+    cid = format_customer_id(customer_id)
+    if cid not in _CURRENCY_CACHE:
+        try:
+            rows = _gaql(cid, "SELECT customer.currency_code FROM customer LIMIT 1")
+            _CURRENCY_CACHE[cid] = _field(rows[0], "customer.currency_code") if rows else ""
+        except Exception:
+            return ""  # a label is not worth failing the tool for; do not cache the failure
+    return _CURRENCY_CACHE[cid]
+
+
+def _cur(header: str, customer_id: str) -> str:
+    """Append the account currency to a column header or label: 'Cost' -> 'Cost (UAH)'."""
+    code = _currency(customer_id)
+    return f"{header} ({code})" if code else header
+
+
 def _table(headers: List[str], rows: List[List[Any]]) -> str:
     cells = [[str(c) for c in r] for r in rows]
     widths = [max([len(h)] + [len(r[i]) for r in cells]) for i, h in enumerate(headers)]
@@ -2873,6 +2894,7 @@ async def update_campaign_budget(
     total = b.get("period") == "CUSTOM_PERIOD"
     field, old, unit = (("total_amount_micros", b.get("totalAmountMicros"), "in total (campaign total budget)") if total
                         else ("amount_micros", b.get("amountMicros"), "per day"))
+    unit = f"{_currency(cid)} {unit}".strip()
     op = _update_op(b["resourceName"], {field: str(int(amount_micros))})
     shared = int(b.get("referenceCount", 1) or 1)
     note = f"\nWarning: this budget is shared by {shared} campaigns; all of them are affected." if shared > 1 else ""
@@ -2919,7 +2941,7 @@ async def list_ad_groups(
     if not rows:
         return "No ad groups found."
     return _table(
-        ["Campaign ID", "Campaign", "Ad group ID", "Ad group", "Status", "Type", "CPC bid"],
+        ["Campaign ID", "Campaign", "Ad group ID", "Ad group", "Status", "Type", _cur("CPC bid", customer_id)],
         [[_field(r, "campaign.id"), _field(r, "campaign.name"), _field(r, "ad_group.id"), _field(r, "ad_group.name"),
           _field(r, "ad_group.status"), _field(r, "ad_group.type"), _money(_field(r, "ad_group.cpc_bid_micros"))]
          for r in rows])
@@ -2952,8 +2974,8 @@ async def list_keywords(
     if not rows:
         return "No keywords found."
     return _table(
-        ["Campaign", "Ad group ID", "Ad group", "Criterion ID", "Keyword", "Match", "Status", "Bid", "QS",
-         "Impr", "Clicks", "Cost", "Conv"],
+        ["Campaign", "Ad group ID", "Ad group", "Criterion ID", "Keyword", "Match", "Status",
+         _cur("Bid", customer_id), "QS", "Impr", "Clicks", _cur("Cost", customer_id), "Conv"],
         [[_field(r, "campaign.name"), _field(r, "ad_group.id"), _field(r, "ad_group.name"),
           _field(r, "ad_group_criterion.criterion_id"), _field(r, "ad_group_criterion.keyword.text"),
           _field(r, "ad_group_criterion.keyword.match_type"), _field(r, "ad_group_criterion.status"),
@@ -3142,7 +3164,8 @@ async def get_search_terms(
     if not rows:
         return "No search terms found for these filters."
     return _table(
-        ["Search term", "Status", "Campaign ID", "Campaign", "Ad group ID", "Ad group", "Impr", "Clicks", "Cost", "Conv", "Conv value"],
+        ["Search term", "Status", "Campaign ID", "Campaign", "Ad group ID", "Ad group", "Impr", "Clicks",
+         _cur("Cost", customer_id), "Conv", "Conv value"],
         [[_field(r, "search_term_view.search_term"), _field(r, "search_term_view.status"),
           _field(r, "campaign.id"), _field(r, "campaign.name"), _field(r, "ad_group.id"), _field(r, "ad_group.name"),
           _field(r, "metrics.impressions", 0), _field(r, "metrics.clicks", 0), _money(_field(r, "metrics.cost_micros", 0)),
@@ -3299,7 +3322,9 @@ def _idea_row(text: str, m: dict) -> List[Any]:
             _money(m.get("lowTopOfPageBidMicros")), _money(m.get("highTopOfPageBidMicros"))]
 
 
-IDEA_HEADERS = ["Keyword", "Avg monthly searches", "Competition", "Comp. index", "Top-of-page bid low", "Top-of-page bid high"]
+def _idea_headers(customer_id: str) -> List[str]:
+    return ["Keyword", "Avg monthly searches", "Competition", "Comp. index",
+            _cur("Top-of-page bid low", customer_id), _cur("Top-of-page bid high", customer_id)]
 
 
 @ads_tool
@@ -3331,7 +3356,7 @@ async def generate_keyword_ideas(
     results = data.get("results", [])[:int(limit)]
     if not results:
         return "No keyword ideas returned."
-    return _table(IDEA_HEADERS, [_idea_row(r.get("text", ""), r.get("keywordIdeaMetrics", {})) for r in results])
+    return _table(_idea_headers(cid), [_idea_row(r.get("text", ""), r.get("keywordIdeaMetrics", {})) for r in results])
 
 
 @ads_tool
@@ -3354,7 +3379,7 @@ async def get_keyword_historical_metrics(
     results = data.get("results", [])
     if not results:
         return "No metrics returned."
-    return _table(IDEA_HEADERS, [_idea_row(r.get("text", ""), r.get("keywordMetrics", {})) for r in results])
+    return _table(_idea_headers(cid), [_idea_row(r.get("text", ""), r.get("keywordMetrics", {})) for r in results])
 
 
 @ads_tool
@@ -3431,10 +3456,13 @@ async def forecast_keywords(
     m = data.get("campaignForecastMetrics", {})
     if not m:
         return "No forecast returned."
-    return (f"Forecast for {len(words)} keyword(s), {mt}, {start} to {end}:\n"
+    code = _currency(cid)
+    unit = f" {code}" if code else ""
+    return (f"Forecast for {len(words)} keyword(s), {mt}, {start} to {end}, "
+            f"at max CPC {_money(max_cpc_bid_micros)}{unit}:\n"
             f"Clicks: {_num(m.get('clicks'))}\n"
-            f"Average CPC: {_money(m.get('averageCpcMicros'))}\n"
-            f"Cost: {_money(m.get('costMicros'))}"
+            f"Average CPC: {_money(m.get('averageCpcMicros'))}{unit}\n"
+            f"Cost: {_money(m.get('costMicros'))}{unit}"
             + (f"\nConversions: {_num(m.get('conversions'))}" if m.get("conversions") is not None else ""))
 
 
@@ -4439,7 +4467,7 @@ async def list_recommendations(
         return f"{fmt(base or 0)} -> {fmt(pot or 0)}"
 
     return _table(
-        ["Type", "Campaign", "Impressions", "Clicks", "Cost", "Conversions", "Resource name"],
+        ["Type", "Campaign", "Impressions", "Clicks", _cur("Cost", cid), "Conversions", "Resource name"],
         [[_field(r, "recommendation.type"), _field(r, "recommendation.campaign").rsplit("/", 1)[-1],
           delta(r, "impressions"), delta(r, "clicks"), delta(r, "costMicros", True), delta(r, "conversions"),
           _field(r, "recommendation.resource_name")] for r in rows])

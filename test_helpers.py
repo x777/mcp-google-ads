@@ -116,6 +116,17 @@ def test_peer_address_check():
     g._require_public_ip("8.8.8.8", "host")
 
 
+def test_currency_label():
+    g._CURRENCY_CACHE["1234567890"] = "UAH"
+    g._CURRENCY_CACHE["1111111111"] = ""
+    try:
+        assert g._cur("Cost", "123-456-7890") == "Cost (UAH)"
+        assert g._cur("Cost", "1111111111") == "Cost"
+        assert g._idea_headers("1234567890")[-1] == "Top-of-page bid high (UAH)"
+    finally:
+        g._CURRENCY_CACHE.clear()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
