@@ -122,7 +122,7 @@ These tools are added by this fork on top of upstream `cohnen/mcp-google-ads`. T
 |---------------------------------------|---------------------------------------------------------------------------------------------------------------|
 | `create_campaign_budget`              | Create a campaign budget. Returns the budget resource name for use in `create_search_campaign`.               |
 | `create_search_campaign`              | Create a Search campaign (PAUSED by default for safety review before activation).                             |
-| `create_ad_group`                     | Create an ad group inside a Search campaign.                                                                  |
+| `create_ad_group`                     | Create an ad group (Search by default; Display or Demand Gen via `ad_group_type`).                            |
 | `create_keywords`                     | Add keywords to an ad group.                                                                                  |
 | `create_responsive_search_ad`         | Create a Responsive Search Ad (RSA) — the standard Google Search ad format.                                   |
 | `update_campaign_status`              | Pause, enable, or remove a campaign.                                                                          |
@@ -137,7 +137,105 @@ These tools are added by this fork on top of upstream `cohnen/mcp-google-ads`. T
 | `remove_campaign_callout_assets`      | Detach callout assets from a campaign by their exact text.                                                    |
 | `add_campaign_sitelink_assets`        | Create sitelink assets and attach them to a campaign.                                                         |
 
-> **Safety note:** `create_search_campaign` and `create_ad_group` create resources in PAUSED state by default so you can review the configuration before activation. Use `update_campaign_status` / `update_ad_group_status` to enable them.
+> **Safety note:** every tool that creates a campaign (`create_search_campaign`, `create_performance_max_campaign`, `create_display_campaign`, `create_demand_gen_campaign`) creates it PAUSED so you can review it before activation. Use `update_campaign_status` to enable it.
+
+### Dry run (`validate_only`)
+
+Every write tool accepts `validate_only: true`. Google Ads then validates the request and reports any errors, but nothing is created or changed. Tools that do several writes in one atomic request (Performance Max, Display, Demand Gen, the asset tools below) are validated as a whole; the older multi-step tools (`add_campaign_callout_assets`, `add_campaign_sitelink_assets`) validate only their first write.
+
+Set `GOOGLE_ADS_VALIDATE_ONLY=true` in the environment to force dry-run mode for all write tools. `apply_recommendations` and `dismiss_recommendations` have no dry-run mode in the API; with the variable set they refuse to run.
+
+### Editing existing campaigns
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `update_campaign`                 | Change name, status, start/end dates and networks of a campaign.                                    |
+| `update_campaign_budget`          | Change a budget by campaign ID or budget ID (daily amount, or the total for a campaign total budget). |
+| `update_ad_group`                 | Change name, status or default CPC bid of an ad group.                                               |
+| `list_ad_groups`                  | List ad groups with IDs, status, type and bid.                                                      |
+| `list_keywords`                   | List keywords with criterion IDs, bids, quality score and metrics.                                  |
+| `update_keywords`                 | Pause/enable keywords, change their bid or final URL.                                               |
+| `remove_keywords`                 | Permanently remove keywords from an ad group.                                                       |
+| `add_ad_group_negative_keywords`  | Add negative keywords at ad group level.                                                            |
+| `create_negative_keyword_list`    | Create a shared negative keyword list and attach it to campaigns.                                   |
+| `update_ad_status`                | Enable, pause or remove ads.                                                                        |
+| `update_responsive_search_ad`     | Edit headlines, descriptions, URL and paths of an existing RSA in place.                            |
+
+### Search terms, keyword planning and lookups
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `get_search_terms`                | Search terms report with filters (not yet added, zero conversions, min clicks/cost).                |
+| `generate_keyword_ideas`          | Keyword Planner ideas from seed keywords and/or a URL, with volume, competition and bid range.      |
+| `get_keyword_historical_metrics`  | Volume, competition and bid range for an exact list of keywords.                                    |
+| `forecast_keywords`               | Expected clicks, average CPC and cost for keywords at a given bid.                                  |
+| `search_geo_targets`              | Find geo target IDs by location name.                                                               |
+| `search_languages`                | Find language IDs.                                                                                  |
+| `list_resources`                  | List resources usable in GAQL `FROM` clauses.                                                       |
+
+### Conversions
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `list_conversion_actions`         | List conversion actions with type, category, status, counting and value settings.                   |
+| `create_conversion_action`        | Create a conversion action (website tag, offline import, calls).                                    |
+| `update_conversion_action`        | Change name, status, category, value, counting, lookback window, primary/secondary.                 |
+| `get_conversion_tag`              | Get the global site tag and event snippet for a conversion action.                                  |
+
+Uploading offline click conversions is not included: Google no longer lets new integrations use `UploadClickConversions` and directs them to the separate Data Manager API.
+
+### Assets (extensions)
+
+These attach at `account`, `campaign` or `ad_group` level (`level` + `target_id`).
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `upload_image_asset`              | Upload an image (URL or local file) to the asset library.                                           |
+| `add_image_extension`             | Attach an image extension to a campaign or ad group.                                                |
+| `add_structured_snippet_asset`    | Create and attach a structured snippet.                                                             |
+| `add_call_asset`                  | Create and attach a call (phone number) extension.                                                  |
+| `add_price_asset`                 | Create and attach a price extension.                                                                |
+| `add_promotion_asset`             | Create and attach a promotion extension (percent or money off).                                     |
+| `list_linked_assets`              | List attached assets with the link resource names.                                                  |
+| `remove_asset_link`               | Detach assets; the assets stay in the library.                                                      |
+
+### Performance Max, Display and Demand Gen
+
+Each tool sends one atomic request: either everything is created or nothing is. Images can be existing asset IDs, URLs or local files.
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `create_performance_max_campaign` | Budget, campaign, targeting, asset group and all text/image assets.                                 |
+| `create_display_campaign`         | Budget, campaign, targeting and a first ad group.                                                   |
+| `create_responsive_display_ad`    | Responsive display ad in a Display ad group.                                                        |
+| `create_demand_gen_campaign`      | Budget, campaign and a first ad group (targeting is applied to the ad group).                       |
+| `create_demand_gen_ad`            | Demand Gen image ad.                                                                                |
+
+### Audiences, schedule and bid adjustments
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `list_user_lists`                 | List audience lists with type and sizes.                                                            |
+| `create_website_visitors_list`    | Remarketing list of visitors by URL rule.                                                           |
+| `create_customer_match_list`      | Empty Customer Match list.                                                                          |
+| `add_audience`                    | Attach an audience to a campaign or ad group, optionally with a bid adjustment.                     |
+| `set_audience_targeting_mode`     | Switch audiences between observation and targeting.                                                 |
+| `set_ad_schedule`                 | Set when ads run, e.g. `MON-FRI 9-18; SAT 10:00-14:30 -20%`.                                        |
+| `clear_ad_schedule`               | Remove the schedule so ads run all the time.                                                        |
+| `set_device_bid_adjustment`       | Bid adjustment for mobile, desktop, tablet or connected TV.                                         |
+| `set_location_bid_adjustment`     | Bid adjustment for a targeted location.                                                             |
+
+### Recommendations
+
+| **Tool**                          | **What It Does**                                                                                   |
+|-----------------------------------|----------------------------------------------------------------------------------------------------|
+| `list_recommendations`            | List Google's recommendations with estimated impact.                                                |
+| `apply_recommendations`           | Apply recommendations. Changes the account immediately; no dry run.                                 |
+| `dismiss_recommendations`         | Dismiss recommendations.                                                                            |
+
+### API version
+
+The server uses Google Ads API v26 (supported until November 2027). Set `GOOGLE_ADS_API_VERSION` to use another version without editing the code.
 
 ### Using the Advanced Query Tools
 
