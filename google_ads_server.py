@@ -3451,11 +3451,20 @@ MAX_IMAGE_REDIRECTS = 3
 GOOGLE_ADS_IMAGE_DIR = os.environ.get("GOOGLE_ADS_IMAGE_DIR", "").strip()
 
 
-def _check_public_url(url: str) -> None:
+def _require_public_ip(address: str, host: str) -> None:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    if not ip.is_global:
+        raise AdsApiError(f"Image host {host} resolves to a non-public address; refusing to fetch it.")
+
+
+def _check_public_url(url: str) -> str:
     """
     Reject URLs that are not https or whose host resolves to a non-public address.
     Tool arguments can be influenced by untrusted text, so image URLs must not be
     able to reach loopback, private-network or cloud-metadata endpoints.
+    Returns the hostname.
     """
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() != "https" or not parsed.hostname:
@@ -3465,29 +3474,64 @@ def _check_public_url(url: str) -> None:
     except socket.gaierror:
         raise AdsApiError(f"Cannot resolve image host: {parsed.hostname}")
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if getattr(ip, "ipv4_mapped", None):
-            ip = ip.ipv4_mapped
-        if not ip.is_global:
-            raise AdsApiError(f"Image host {parsed.hostname} resolves to a non-public address; refusing to fetch it.")
+        _require_public_ip(info[4][0], parsed.hostname)
+    return parsed.hostname
+
+
+def _connected_peer(resp) -> Optional[str]:
+    """IP address the response's socket is actually connected to, if it can be determined."""
+    for attr in ("_connection", "connection"):
+        sock = getattr(getattr(resp.raw, attr, None), "sock", None)
+        if sock is not None:
+            try:
+                return sock.getpeername()[0]
+            except OSError:
+                return None
+    return None
 
 
 def _download_image(url: str) -> bytes:
     """Download an image, validating every redirect hop and capping the size."""
-    for _ in range(MAX_IMAGE_REDIRECTS + 1):
-        _check_public_url(url)
-        with requests.get(url, timeout=30, allow_redirects=False, stream=True) as resp:
-            if resp.is_redirect or resp.is_permanent_redirect:
-                location = resp.headers.get("Location")
-                if not location:
-                    raise AdsApiError(f"Image URL {url} redirected without a Location header.")
-                url = urllib.parse.urljoin(url, location)
-                continue
-            if resp.status_code != 200:
-                raise AdsApiError(f"Could not download image {url}: HTTP {resp.status_code}")
-            raw = resp.raw.read(MAX_IMAGE_BYTES + 1, decode_content=True)
-            return raw
-    raise AdsApiError("Image URL redirected too many times.")
+    session = requests.Session()
+    session.trust_env = False  # no proxies: the peer check below must see the real server
+    try:
+        for _ in range(MAX_IMAGE_REDIRECTS + 1):
+            host = _check_public_url(url)
+            # identity: a compressed body could expand far past the size cap.
+            with session.get(url, timeout=30, allow_redirects=False, stream=True,
+                             headers={"Accept-Encoding": "identity"}) as resp:
+                # The name was resolved again to connect, and may now point elsewhere
+                # (DNS rebinding), so verify the address actually connected to. Fail closed.
+                peer = _connected_peer(resp)
+                if peer is None:
+                    raise AdsApiError(f"Could not verify the server address for {url}; refusing to read it.")
+                _require_public_ip(peer, host)
+                if resp.is_redirect or resp.is_permanent_redirect:
+                    location = resp.headers.get("Location")
+                    if not location:
+                        raise AdsApiError(f"Image URL {url} redirected without a Location header.")
+                    url = urllib.parse.urljoin(url, location)
+                    continue
+                if resp.status_code != 200:
+                    raise AdsApiError(f"Could not download image {url}: HTTP {resp.status_code}")
+                if resp.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
+                    raise AdsApiError(f"Image {url} was sent compressed; refusing to decode it.")
+                length = resp.headers.get("Content-Length", "")
+                if length.isdigit() and int(length) > MAX_IMAGE_BYTES:
+                    raise AdsApiError(f"Image {url} is larger than 5 MB.")
+                chunks, total = [], 0
+                while True:
+                    chunk = resp.raw.read(64 * 1024, decode_content=False)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_IMAGE_BYTES:
+                        raise AdsApiError(f"Image {url} is larger than 5 MB.")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        raise AdsApiError("Image URL redirected too many times.")
+    finally:
+        session.close()
 
 
 def _read_local_image(source: str) -> bytes:
@@ -3496,14 +3540,24 @@ def _read_local_image(source: str) -> bytes:
         raise AdsApiError(
             "Local image files are disabled. Pass a public https:// URL, or set GOOGLE_ADS_IMAGE_DIR "
             "to a folder and put the image there.")
+    # Everything up to resolve() is string work only. Touching a UNC path such as
+    # \\\\host\\share makes Windows authenticate to that host and leak NTLM credentials.
+    if re.match(r"^[\\/]{2}", source):
+        raise AdsApiError("Network (UNC) paths are not allowed for images.")
     base = Path(GOOGLE_ADS_IMAGE_DIR).expanduser().resolve()
-    candidate = Path(source).expanduser()
-    path = (candidate if candidate.is_absolute() else base / candidate).resolve()
+    joined = os.path.normpath(os.path.join(str(base), source))
+    try:
+        inside = os.path.normcase(os.path.commonpath([str(base), joined])) == os.path.normcase(str(base))
+    except ValueError:  # different drives
+        inside = False
+    if not inside:
+        raise AdsApiError(f"Image file must be inside GOOGLE_ADS_IMAGE_DIR ({base}).")
+    if os.path.splitext(joined)[1].lower() not in IMAGE_EXTENSIONS:
+        raise AdsApiError(f"Image file must be one of: {', '.join(IMAGE_EXTENSIONS)}")
     # resolve() follows symlinks, so a link pointing outside the folder is rejected too.
+    path = Path(joined).resolve()
     if base != path and base not in path.parents:
         raise AdsApiError(f"Image file must be inside GOOGLE_ADS_IMAGE_DIR ({base}).")
-    if path.suffix.lower() not in IMAGE_EXTENSIONS:
-        raise AdsApiError(f"Image file must be one of: {', '.join(IMAGE_EXTENSIONS)}")
     if not path.is_file():
         raise AdsApiError(f"Image file not found: {source}")
     if path.stat().st_size > MAX_IMAGE_BYTES:

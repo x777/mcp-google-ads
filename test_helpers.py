@@ -103,9 +103,17 @@ def test_local_images_are_confined():
             assert raises(g._load_image, os.path.join(outside, "secret.png"))     # outside the folder
             assert raises(g._load_image, os.path.join("..", os.path.basename(outside), "secret.png"))
             assert raises(g._load_image, "fake.png")                              # wrong magic bytes
+            for unc in ("\\\\192.0.2.1\\share\\a.png", "//192.0.2.1/share/a.png", "\\\\?\\C:\\a.png"):
+                assert raises(g._load_image, unc), unc                            # rejected before any file access
             assert raises(g._load_image, "missing.png")
         finally:
             g.GOOGLE_ADS_IMAGE_DIR = saved
+
+
+def test_peer_address_check():
+    for ip in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "::1", "::ffff:10.0.0.1", "fe80::1%eth0"):
+        assert raises(g._require_public_ip, ip, "host"), ip
+    g._require_public_ip("8.8.8.8", "host")
 
 
 if __name__ == "__main__":
