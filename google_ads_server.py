@@ -4,7 +4,10 @@ import os
 import re
 import json
 import base64
+import socket
+import ipaddress
 import functools
+import urllib.parse
 import requests
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -3441,27 +3444,83 @@ async def forecast_keywords(
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif")
+IMAGE_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+MAX_IMAGE_REDIRECTS = 3
+
+# Local image files are off unless this names a directory; only files inside it can be uploaded.
+GOOGLE_ADS_IMAGE_DIR = os.environ.get("GOOGLE_ADS_IMAGE_DIR", "").strip()
+
+
+def _check_public_url(url: str) -> None:
+    """
+    Reject URLs that are not https or whose host resolves to a non-public address.
+    Tool arguments can be influenced by untrusted text, so image URLs must not be
+    able to reach loopback, private-network or cloud-metadata endpoints.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise AdsApiError(f"Image URL must be a public https:// URL: {url}")
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or 443, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        raise AdsApiError(f"Cannot resolve image host: {parsed.hostname}")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            raise AdsApiError(f"Image host {parsed.hostname} resolves to a non-public address; refusing to fetch it.")
+
+
+def _download_image(url: str) -> bytes:
+    """Download an image, validating every redirect hop and capping the size."""
+    for _ in range(MAX_IMAGE_REDIRECTS + 1):
+        _check_public_url(url)
+        with requests.get(url, timeout=30, allow_redirects=False, stream=True) as resp:
+            if resp.is_redirect or resp.is_permanent_redirect:
+                location = resp.headers.get("Location")
+                if not location:
+                    raise AdsApiError(f"Image URL {url} redirected without a Location header.")
+                url = urllib.parse.urljoin(url, location)
+                continue
+            if resp.status_code != 200:
+                raise AdsApiError(f"Could not download image {url}: HTTP {resp.status_code}")
+            raw = resp.raw.read(MAX_IMAGE_BYTES + 1, decode_content=True)
+            return raw
+    raise AdsApiError("Image URL redirected too many times.")
+
+
+def _read_local_image(source: str) -> bytes:
+    """Read an image file, only from inside GOOGLE_ADS_IMAGE_DIR."""
+    if not GOOGLE_ADS_IMAGE_DIR:
+        raise AdsApiError(
+            "Local image files are disabled. Pass a public https:// URL, or set GOOGLE_ADS_IMAGE_DIR "
+            "to a folder and put the image there.")
+    base = Path(GOOGLE_ADS_IMAGE_DIR).expanduser().resolve()
+    candidate = Path(source).expanduser()
+    path = (candidate if candidate.is_absolute() else base / candidate).resolve()
+    # resolve() follows symlinks, so a link pointing outside the folder is rejected too.
+    if base != path and base not in path.parents:
+        raise AdsApiError(f"Image file must be inside GOOGLE_ADS_IMAGE_DIR ({base}).")
+    if path.suffix.lower() not in IMAGE_EXTENSIONS:
+        raise AdsApiError(f"Image file must be one of: {', '.join(IMAGE_EXTENSIONS)}")
+    if not path.is_file():
+        raise AdsApiError(f"Image file not found: {source}")
+    if path.stat().st_size > MAX_IMAGE_BYTES:
+        raise AdsApiError(f"Image {source} is larger than 5 MB.")
+    return path.read_bytes()
 
 
 def _load_image(source: str) -> str:
-    """Fetch an image from an http(s) URL or a local image file and return it base64-encoded."""
+    """Fetch an image from a public https URL or the configured image folder; return it base64-encoded."""
     source = source.strip()
-    if re.match(r"^https?://", source, re.I):
-        resp = requests.get(source, timeout=30)
-        if resp.status_code != 200:
-            raise AdsApiError(f"Could not download image {source}: HTTP {resp.status_code}")
-        raw = resp.content
-    else:
-        path = Path(source).expanduser()
-        if path.suffix.lower() not in IMAGE_EXTENSIONS:
-            raise AdsApiError(f"{source!r} is neither an http(s) URL nor a {'/'.join(IMAGE_EXTENSIONS)} file.")
-        if not path.is_file():
-            raise AdsApiError(f"Image file not found: {source}")
-        raw = path.read_bytes()
+    raw = _download_image(source) if re.match(r"^[a-z][a-z0-9+.\-]*://", source, re.I) else _read_local_image(source)
     if not raw:
         raise AdsApiError(f"Image {source} is empty.")
     if len(raw) > MAX_IMAGE_BYTES:
         raise AdsApiError(f"Image {source} is larger than 5 MB.")
+    if not raw.startswith(IMAGE_SIGNATURES):
+        raise AdsApiError(f"{source} is not a PNG, JPEG or GIF image.")
     return base64.b64encode(raw).decode("ascii")
 
 
@@ -3480,7 +3539,7 @@ class _TempIds:
 def _image_refs(tmp: _TempIds, sources: str, label: str) -> tuple:
     """
     Resolve a '|' or comma separated list of images. Each entry is an existing asset ID /
-    resource name, or a URL / file path that becomes a new image asset.
+    resource name, or a public https URL / file in GOOGLE_ADS_IMAGE_DIR that becomes a new image asset.
     Returns (create_operations, asset_resource_names).
     """
     ops, names = [], []
@@ -3545,7 +3604,7 @@ TargetParam = Annotated[Optional[str], Field(description="Campaign ID or ad grou
 @ads_tool
 async def upload_image_asset(
     customer_id: CustomerId,
-    image: Annotated[str, Field(description="Image URL (http/https) or local .png/.jpg/.gif file path, max 5 MB")],
+    image: Annotated[str, Field(description="Public https:// image URL, or a .png/.jpg/.gif file inside GOOGLE_ADS_IMAGE_DIR; max 5 MB")],
     name: Annotated[str, Field(description="Asset name shown in the asset library")] = "",
     validate_only: ValidateOnly = False,
 ) -> str:
@@ -3563,7 +3622,7 @@ async def upload_image_asset(
 @ads_tool
 async def add_image_extension(
     customer_id: CustomerId,
-    image: Annotated[str, Field(description="Existing image asset ID, or an image URL / local file to upload (square 1:1 or landscape 1.91:1)")],
+    image: Annotated[str, Field(description="Existing image asset ID, a public https:// image URL, or a file inside GOOGLE_ADS_IMAGE_DIR (square 1:1 or landscape 1.91:1)")],
     level: LevelParam = "campaign",
     target_id: TargetParam = None,
     validate_only: ValidateOnly = False,
@@ -3813,7 +3872,8 @@ def _created_summary(data: dict, title: str) -> str:
 
 GeoParam = Annotated[str, Field(description="Comma-separated geo target IDs to target (2840 = USA; see search_geo_targets). Empty = all locations")]
 LangParam = Annotated[str, Field(description="Comma-separated language IDs (1000 = English; see search_languages). Empty = all languages")]
-ImagesHelp = "'|'-separated list; each entry is an existing image asset ID or an image URL / local file to upload"
+ImagesHelp = ("'|'-separated list; each entry is an existing image asset ID, a public https:// image URL, "
+              "or a file inside GOOGLE_ADS_IMAGE_DIR")
 
 
 @ads_tool

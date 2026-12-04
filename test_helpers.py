@@ -78,6 +78,36 @@ def test_error_format():
     assert "Too high. (rangeError=TOO_HIGH) at operations[0].create" in msg
 
 
+def test_image_url_must_be_public_https():
+    for url in ("http://example.com/a.png", "https://127.0.0.1/a.png", "https://localhost/a.png",
+                "https://169.254.169.254/latest/meta-data/", "https://10.0.0.5/a.png", "https://[::1]/a.png",
+                "file:///etc/passwd", "ftp://example.com/a.png"):
+        assert raises(g._load_image, url), url
+
+
+def test_local_images_are_confined():
+    import os, tempfile
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+    with tempfile.TemporaryDirectory() as allowed, tempfile.TemporaryDirectory() as outside:
+        allowed, outside = os.path.realpath(allowed), os.path.realpath(outside)
+        for folder, name, data in ((allowed, "ok.png", png), (allowed, "fake.png", b"not an image"),
+                                   (outside, "secret.png", png)):
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+        saved = g.GOOGLE_ADS_IMAGE_DIR
+        try:
+            g.GOOGLE_ADS_IMAGE_DIR = ""
+            assert raises(g._load_image, os.path.join(allowed, "ok.png"))        # disabled by default
+            g.GOOGLE_ADS_IMAGE_DIR = allowed
+            assert g._load_image("ok.png") and g._load_image(os.path.join(allowed, "ok.png"))
+            assert raises(g._load_image, os.path.join(outside, "secret.png"))     # outside the folder
+            assert raises(g._load_image, os.path.join("..", os.path.basename(outside), "secret.png"))
+            assert raises(g._load_image, "fake.png")                              # wrong magic bytes
+            assert raises(g._load_image, "missing.png")
+        finally:
+            g.GOOGLE_ADS_IMAGE_DIR = saved
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

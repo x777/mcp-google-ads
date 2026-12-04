@@ -190,7 +190,7 @@ These attach at `account`, `campaign` or `ad_group` level (`level` + `target_id`
 
 | **Tool**                          | **What It Does**                                                                                   |
 |-----------------------------------|----------------------------------------------------------------------------------------------------|
-| `upload_image_asset`              | Upload an image (URL or local file) to the asset library.                                           |
+| `upload_image_asset`              | Upload an image (public URL, or file in `GOOGLE_ADS_IMAGE_DIR`) to the asset library.               |
 | `add_image_extension`             | Attach an image extension to a campaign or ad group.                                                |
 | `add_structured_snippet_asset`    | Create and attach a structured snippet.                                                             |
 | `add_call_asset`                  | Create and attach a call (phone number) extension.                                                  |
@@ -201,7 +201,9 @@ These attach at `account`, `campaign` or `ad_group` level (`level` + `target_id`
 
 ### Performance Max, Display and Demand Gen
 
-Each tool sends one atomic request: either everything is created or nothing is. Images can be existing asset IDs, URLs or local files.
+Each tool sends one atomic request: either everything is created or nothing is.
+
+Images can be existing asset IDs, public `https://` URLs, or local files. URLs whose host resolves to a private, loopback or link-local address are refused, and redirects are re-checked. Local files are disabled by default: set `GOOGLE_ADS_IMAGE_DIR` to a folder, and only PNG/JPEG/GIF files inside it can be uploaded.
 
 | **Tool**                          | **What It Does**                                                                                   |
 |-----------------------------------|----------------------------------------------------------------------------------------------------|
