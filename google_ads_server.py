@@ -32,7 +32,7 @@ mcp = FastMCP(
 
 # Constants and configuration
 SCOPES = ['https://www.googleapis.com/auth/adwords']
-API_VERSION = "v23"  # Google Ads API version
+API_VERSION = os.environ.get("GOOGLE_ADS_API_VERSION", "v26")  # Google Ads API version (v26 sunsets Nov 2027)
 
 # Load environment variables
 try:
@@ -1453,23 +1453,31 @@ async def list_resources(
     Returns:
         Formatted list of valid resources
     """
-    # Example query that lists some common resources
-    # This might need to be adjusted based on what's available in your API version
-    query = """
-        SELECT
-            google_ads_field.name,
-            google_ads_field.category,
-            google_ads_field.data_type
-        FROM
-            google_ads_field
-        WHERE
-            google_ads_field.category = 'RESOURCE'
-        ORDER BY
-            google_ads_field.name
-    """
-    
-    # Use your existing run_gaql function to execute this query
-    return await run_gaql(customer_id, query)
+    # google_ads_field is not queryable through googleAds:search; it has its own
+    # GoogleAdsFieldService endpoint and a FROM-less query syntax.
+    try:
+        creds = get_credentials()
+        headers = get_headers(creds)
+
+        url = f"https://googleads.googleapis.com/{API_VERSION}/googleAdsFields:search"
+        payload = {
+            "query": "SELECT name, selectable WHERE category = 'RESOURCE' ORDER BY name",
+            "pageSize": 1000,
+        }
+        response = requests.post(url, headers=headers, json=payload)
+
+        if response.status_code != 200:
+            return f"Error listing resources: {response.text}"
+
+        names = [r.get("name", "") for r in response.json().get("results", [])]
+        if not names:
+            return "No resources found."
+
+        lines = [f"Resources usable in GAQL FROM clauses ({len(names)}):", "-" * 80]
+        lines.extend(names)
+        return "\n".join(lines)
+    except Exception as e:
+        return f"Error listing resources: {str(e)}"
 
 @mcp.tool()
 async def create_campaign_budget(
