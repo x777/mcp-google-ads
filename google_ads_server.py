@@ -3500,8 +3500,6 @@ def _download_image(url: str) -> bytes:
             # identity: a compressed body could expand far past the size cap.
             with session.get(url, timeout=30, allow_redirects=False, stream=True,
                              headers={"Accept-Encoding": "identity"}) as resp:
-                # The name was resolved again to connect, and may now point elsewhere
-                # (DNS rebinding), so verify the address actually connected to. Fail closed.
                 if resp.is_redirect or resp.is_permanent_redirect:
                     # Nothing is read from a redirect, and its target is validated on the
                     # next pass. (A body-less redirect has also already released its socket.)
@@ -3510,6 +3508,8 @@ def _download_image(url: str) -> bytes:
                         raise AdsApiError(f"Image URL {url} redirected without a Location header.")
                     url = urllib.parse.urljoin(url, location)
                     continue
+                # The name was resolved again to connect, and may now point elsewhere
+                # (DNS rebinding), so verify the address actually connected to. Fail closed.
                 peer = _connected_peer(resp)
                 if peer is None:
                     raise AdsApiError(f"Could not verify the server address for {url}; refusing to read it.")
