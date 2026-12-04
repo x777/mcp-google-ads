@@ -40,6 +40,22 @@ A tool that connects [Google Ads](https://ads.google.com/) with Claude AI, allow
    - Add or remove campaign-level negative keywords
    - Change bidding strategy on the fly
    - Attach callout and sitelink extensions to campaigns
+   - Edit existing campaigns, budgets, ad groups, keywords and ads in place
+   - Create Performance Max, Display and Demand Gen campaigns
+   - Attach structured snippet, call, price, promotion and image extensions
+
+6. **Research & Planning** *(fork additions)*
+   - Search terms report: see what people actually typed and find negative keyword candidates
+   - Keyword Planner: new keyword ideas, search volume, bid ranges and click/cost forecasts
+   - Review Google's recommendations and apply or dismiss them
+
+7. **Conversions & Audiences** *(fork additions)*
+   - Create and edit conversion actions and get their tag snippets
+   - Create remarketing lists, attach audiences, set ad schedules and device/location bid adjustments
+
+8. **Safe Changes** *(fork additions)*
+   - Dry-run any change with `validate_only` before it touches the account
+   - New campaigns are always created paused
 
 ---
 
@@ -113,6 +129,16 @@ Here's what you can ask Claude to do once you've set up this integration:
 | `get_campaign_performance`      | Shows campaign metrics with performance data                | Your account ID and time period                                 |
 | `get_ad_performance`            | Detailed analysis of your ad creative performance           | Your account ID and time period                                 |
 | `run_gaql`                      | Runs any arbitrary GAQL query with formatting options       | Your account ID, query, and format (table, JSON, or CSV)        |
+| `get_account_currency`          | Shows the currency the account is billed in                 | Your account ID                                                 |
+| `get_ad_creatives`              | Lists ad headlines, descriptions and final URLs             | Your account ID                                                 |
+| `get_image_assets`              | Lists image assets with their URLs and sizes                | Your account ID                                                 |
+| `download_image_asset`          | Saves one image asset to a local folder                     | Your account ID, asset ID and output folder                     |
+| `get_asset_usage`               | Shows which campaigns and ad groups use an asset            | Your account ID, optionally an asset ID                         |
+| `analyze_image_assets`          | Performance metrics for image assets                        | Your account ID and time period                                 |
+
+The server exposes 74 tools in total; the rest are listed in the sections below.
+
+Money amounts are in the account's currency. The tools added in the sections below label them with the currency code, for example `Cost (UAH)`; amounts you pass in are in micros of that same currency (1,000,000 micros = 1 unit).
 
 ### Campaign Management Tools (Fork Additions)
 
@@ -394,7 +420,7 @@ You need to download this tool to your computer. The easiest way is:
 Alternatively, if you're familiar with Git:
 
 ```bash
-git clone https://github.com/cohnen/mcp-google-ads.git
+git clone https://github.com/x777/mcp-google-ads.git
 ```
 
 ### 4. Install Required Components
@@ -799,6 +825,16 @@ The repository includes test files that let you verify your Google Ads API conne
    - Test ad performance data
    - Retrieve ad creatives
    - Run a sample GAQL query
+
+#### Testing the Helper Logic Offline
+
+`test_helpers.py` checks the pure logic behind the write tools (ID and resource-name handling, update masks, ad schedule parsing, bid adjustments, image source restrictions). It needs no credentials and makes no API calls:
+
+```bash
+python test_helpers.py
+```
+
+To try a write tool against a real account without changing anything, call it with `validate_only: true`.
 
 #### Testing Authentication and Token Refresh
 
